@@ -1,235 +1,198 @@
 # FairQuote: Agentic AI Underwriting System
 
+A car insurance quoting app that works as one conversation: it collects the customer's details, prices the policy, and generates a policy document. The language model handles the conversation; validation, pricing and access control are done in code.
+
 ## Table of Contents
-1. [Problem Statement](#problem-statement)
-2. [Solution Overview](#solution-overview)
+1. [Problem](#problem)
+2. [Features](#features)
 3. [Architecture](#architecture)
 4. [Tech Stack](#tech-stack)
-5. [AWS Services](#aws-services)
-6. [Setup](#setup)
+5. [Setup](#setup)
+6. [Testing](#testing)
 7. [API Endpoints](#api-endpoints)
-8. [Future Roadmap](#future-roadmap)
+8. [Scope and Limitations](#scope-and-limitations)
+9. [Roadmap](#roadmap)
 
 ---
 
-## Problem Statement
+## Problem
 
-Traditional insurance underwriting is slow and manual:
-
-- Users fill lengthy forms and upload documents repeatedly
-- No real-time validation or document extraction
-- Premium calculations lack transparency
-- Policy generation takes days
-- Poor user experience across multiple systems
-
-**Business Need**: Reduce underwriting from days to minutes with automated processing and transparent pricing.
+Getting car insurance usually means long forms, repeated document uploads, and a price nobody explains. FairQuote replaces the form with a chat, and produces a premium that can be traced back to specific rules.
 
 ---
 
-## Solution Overview
+## Features
 
-FairQuote is an AI-powered multi-agent system that handles the complete insurance workflow in a single conversation.
-
-**Key Features**:
-- Multi-agent orchestration for intake, pricing, and policy generation
-- Intelligent document processing with Landing AI
-- Transparent risk scoring and premium calculations
-- Real-time DVLA vehicle validation via AWS Lambda
-- Conversational interface with persistent memory
+- **Conversational intake** that asks for everything still missing, grouped in one message
+- **Document extraction** from a driving licence or vehicle document using Landing AI
+- **Vehicle lookup** by registration number through AWS Lambda (mock DVLA data)
+- **Customer confirmation** of any value that came from a lookup or a document, before it is used
+- **Deterministic pricing**: the same inputs always give the same risk score and premium
+- **Policy generation** with RAG over policy documents, retrieving the clauses that apply to the customer's cover, usage and age
+- **User accounts** with Supabase Auth; each user can only see their own sessions
+- **Failure handling**: model retries, a per-message deadline, and rollback of failed turns
 
 ---
 
 ## Architecture
 
-### Agent Hierarchy
-
-```
-ORCHESTRATOR AGENT
-├── Routes requests to specialized agents
-├── Manages conversation flow
-└── Maintains session state
-
-    ├── INTAKE AGENT
-    │   ├── Collects vehicle and driver data
-    │   ├── DVLA vehicle lookup
-    │   └── Document extraction (Landing AI)
-    │
-    ├── PRICING AGENT
-    │   ├── Risk assessment
-    │   ├── Premium calculation
-    │   └── Personalized recommendations
-    │
-    └── POLICY AGENT
-        ├── RAG-based clause retrieval
-        ├── Policy document generation
-        └── Terms explanation
+```mermaid
+flowchart LR
+    B[Browser] --> N[Next.js<br/>login + proxy]
+    N -->|user's access token| F[FastAPI]
+    N -.->|login| S[Supabase Auth]
+    F --> O[Orchestrator agent]
+    O --> I[Intake agent]
+    O --> G{{Validation gate}}
+    O --> P[Pricing agent]
+    O --> C[Policy agent]
+    I --> L[DVLA lookup<br/>AWS Lambda]
+    F --> D[Landing AI<br/>document extraction]
+    P --> E[Deterministic<br/>pricing engine]
+    C --> K[Bedrock<br/>Knowledge Base]
+    F --> DB[(Postgres<br/>Supabase)]
+    O --> M[AgentCore Memory]
 ```
 
-### Agent Responsibilities
+### How a quote happens
 
-**Orchestrator Agent**
-- Analyzes user intent
-- Routes to appropriate agent
-- Enforces workflow order (intake → pricing → policy)
-- Manages session memory
-
-**Intake Agent**
-- Conversationally collects information
-- Validates vehicle via DVLA Lambda
-- Extracts data from uploaded documents using Landing AI
-- Returns structured intake summary
-
-**Pricing Agent**
-- Calculates risk score (0-1 scale)
-- Computes premium with transparent breakdown
-- Provides personalized recommendations via RAG
-
-**Policy Agent**
-- Retrieves relevant policy clauses from Bedrock Knowledge Base
-- Assembles complete policy document
-- Explains terms in plain English
+1. **Intake.** The intake agent collects driver, vehicle and cover details. Each value is validated in code and must be supported by something the customer typed. DVLA and document values stay pending until the customer confirms them in the app.
+2. **Validation gate.** `finalise_intake` validates the complete record. Pricing and policy generation refuse to run until it passes.
+3. **Pricing.** The pricing agent calls a rule-based engine that reads the validated record from the database. The model explains the price but does not calculate it.
+4. **Policy.** The policy agent retrieves the relevant clauses and writes the document. The backend stores it and serves it directly, and marks it stale if the customer's details change.
 
 ---
 
 ## Tech Stack
 
-| Component | Technology | Purpose |
-|-----------|-----------|---------|
-| **Agent Framework** | Strands Agents | Multi-agent orchestration |
-| **LLM** | AWS Bedrock (Claude 3 Haiku) | Foundation model |
-| **Memory** | Bedrock AgentCore Memory | Session management |
-| **API** | FastAPI + Uvicorn | REST API backend |
-| **Frontend** | Next.js (React, TypeScript) | Web interface: login, chat, confirm-details card, policy viewer |
-| **Document Processing** | Landing AI | Agentic document extraction and OCR |
-| **Vehicle Validation** | AWS Lambda | DVLA lookup |
-| **RAG** | Bedrock Knowledge Base | Policy clause retrieval |
-
----
-
-## AWS Services
-
-- AWS Bedrock (Anthropic Claude sonnet 4.5 and haiku 4.5,  and Amazon Titan Text Embeddings models)
-- AWS Lambda
-- Bedrock Knowledge Base
-- Bedrock AgentCore Memory
-- CloudWatch
-- IAM
+| Component | Technology |
+|-----------|-----------|
+| **Frontend** | Next.js 16, React 19, TypeScript, Tailwind CSS |
+| **Backend** | Python, FastAPI, Uvicorn |
+| **Agents** | Strands Agents |
+| **LLM** | Google Gemini or Claude on AWS Bedrock (set by `MODEL_PROVIDER`) |
+| **Database** | Postgres on Supabase (SQLite locally), SQLAlchemy, Alembic |
+| **Auth** | Supabase Auth, JWTs verified with the project's public keys |
+| **Conversation memory** | Bedrock AgentCore Memory |
+| **RAG** | Bedrock Knowledge Bases |
+| **Document processing** | Landing AI |
+| **Vehicle lookup** | AWS Lambda |
+| **Testing** | pytest, Vitest, React Testing Library |
 
 ---
 
 ## Setup
 
 ### Prerequisites
-- Python 3.10+
-- AWS Account with Bedrock and Lambda access
+- Python 3.11+
+- Node.js 22+
+- A Supabase project
+- An AWS account (Lambda, Bedrock Knowledge Base, AgentCore Memory)
+- A Gemini API key or Bedrock model access
+- A Landing AI API key, for document uploads
 
-### Installation
+### 1. Clone and configure
 
 ```bash
-# Clone repository
-git clone https://github.com/krishnagopika/FairQuote.git
-cd FairQuote/underwriting-agentic-service
+git clone https://github.com/bhoomi1-6/FairQuote.git
+cd FairQuote
+cp .env.example .env
+cp Frontend/.env.example Frontend/.env.local
+```
 
-# Create virtual environment
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+Fill in both files. Each variable is described in the example files. For more detail see [docs/DATABASE.md](docs/DATABASE.md) and [docs/AUTH.md](docs/AUTH.md).
 
-# Install dependencies
+### 2. Backend
+
+```bash
+cd underwriting-agentic-service
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-# Configure environment variables
-# Create .env file with:
-AWS_ACCESS_KEY_ID=your_key
-AWS_SECRET_ACCESS_KEY=your_secret
-AWS_DEFAULT_REGION=us-east-1
-BEDROCK_MODEL_ID=anthropic.claude-3-haiku-20250101-v1:0
-POLICY_KNOWLEDGE_BASE_ID=your_kb_id
-MEM_ID=your_memory_id
+alembic upgrade head            # creates the tables in Postgres
+uvicorn main:app --port 8000
 ```
 
-### Running the Service
+Leave `DATABASE_URL` empty to use a local SQLite file, and skip the `alembic` step.
 
-**Option 1: FastAPI Backend**
-```bash
-python main.py
-# Server runs on http://localhost:8000
-```
+### 3. Frontend
 
-**Option 2: Next.js UI** (needs the backend running; see `Frontend/README.md`)
+In a second terminal:
+
 ```bash
 cd Frontend
-npm install
+npm ci
 npm run dev
-# UI opens on http://localhost:3000
 ```
+
+Open http://localhost:3000. To sign in, create a user in Supabase (Authentication → Users), or enable anonymous sign-ins to use **Continue as guest**.
+
+---
+
+## Testing
+
+Both suites run offline, with no calls to the model, AWS or Landing AI.
+
+```bash
+# Backend
+cd underwriting-agentic-service
+pytest
+
+# Frontend
+cd Frontend
+npm test
+npm run lint
+npm run typecheck
+```
+
+The backend suite uses SQLite by default and can also run against a scratch Postgres; see [docs/DATABASE.md](docs/DATABASE.md#tests).
 
 ---
 
 ## API Endpoints
 
-**Base URL**: `http://localhost:8000`
+**Base URL**: `http://localhost:8000`. All endpoints except `/` and `/health` require `Authorization: Bearer <token>`.
 
-### Health Check
-```
-GET /health
-```
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/health` | Health check |
+| `POST` | `/sessions/create` | Create a session owned by the caller |
+| `GET` | `/sessions/count` | Number of registered sessions |
+| `GET` | `/sessions/{id}/status` | Session status, including whether a message is in progress |
+| `GET` | `/sessions/{id}/history` | Conversation history |
+| `DELETE` | `/sessions/{id}` | Delete a session and its data |
+| `POST` | `/chat` | Send a message: `{"session_id": "...", "message": "..."}` |
+| `POST` | `/chat/upload` | Send a message with a PDF, PNG or JPEG (multipart) |
+| `GET` | `/sessions/{id}/intake/pending` | Lookup and document values awaiting confirmation |
+| `POST` | `/sessions/{id}/intake/confirm` | Confirm or correct pending values |
+| `GET` | `/sessions/{id}/policy` | The generated policy document (`?format=markdown` to download) |
 
-### Create Session
-```
-POST /sessions/create
-Body: {"session_id": "optional-id"}
-```
-
-### Send Message
-```
-POST /chat
-Body: {
-  "session_id": "uuid",
-  "message": "I have a 2020 Toyota Corolla"
-}
-```
-
-### Upload Document
-```
-POST /chat/upload
-Body (multipart):
-- session_id
-- message
-- file (PDF/image)
-```
-
-### Get History
-```
-GET /sessions/{session_id}/history
-```
-
-### Delete Session
-```
-DELETE /sessions/{session_id}
-```
+Request and response details: [intake confirmation](docs/INTAKE_CONFIRMATION_API.md), [policy document](docs/POLICY_DOCUMENT_API.md).
 
 ---
 
-## Future Roadmap
+## Scope and Limitations
 
-### Phase 1: Optimization
-- AgentCore gateway patterns for improved observability
-- AgentCore Runtime deployment
-- Enhanced monitoring and tracing
+This is a portfolio project and does not sell insurance.
 
-### Phase 2: Scaling
-- OAuth2 authentication
-- Redis session store for multi-instance deployments
-- OpenSearch for high-volume RAG queries
+- The DVLA lookup is a mock backed by static sample data.
+- Risk weights and premiums are hand-set for demonstration and are not calibrated against claims data.
+- There is no systematic evaluation of the LLM's behaviour yet; the automated tests cover the code around it.
+- The per-session message lock is in memory, so the backend is designed to run as a single instance.
 
-### Phase 3: Intelligence
-- ML-based adaptive risk models
-- Human-in-the-loop workflows
-- Multi-language support
+---
+
+## Roadmap
+
+- Deploy the backend (Render) and frontend (Vercel), with rate limits for a public demo
+- LLM evaluation set for intake extraction, routing and explanations
+- Request tracing and cost monitoring
+- Streaming responses
+- Human review for referred or unusual cases
+
 ---
 
 ## License
+
 MIT License
-
-
-**Built with AWS Bedrock, Landing AI, and Strands Agents**
