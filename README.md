@@ -99,7 +99,7 @@ ORCHESTRATOR AGENT
 | **LLM** | AWS Bedrock (Claude 3 Haiku) | Foundation model |
 | **Memory** | Bedrock AgentCore Memory | Session management |
 | **API** | FastAPI + Uvicorn | REST API backend |
-| **Frontend** | Streamlit | Web interface |
+| **Frontend** | Next.js (React, TypeScript) | Web interface: login, chat, confirm-details card, policy viewer |
 | **Document Processing** | Landing AI | Agentic document extraction and OCR |
 | **Vehicle Validation** | AWS Lambda | DVLA lookup |
 | **RAG** | Bedrock Knowledge Base | Policy clause retrieval |
@@ -155,11 +155,12 @@ python main.py
 # Server runs on http://localhost:8000
 ```
 
-**Option 2: Streamlit UI**
+**Option 2: Next.js UI** (needs the backend running; see `Frontend/README.md`)
 ```bash
 cd Frontend
-streamlit run app.py
-# UI opens on http://localhost:8501
+npm install
+npm run dev
+# UI opens on http://localhost:3000
 ```
 
 ---

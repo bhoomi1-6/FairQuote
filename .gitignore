@@ -208,3 +208,6 @@ __marimo__/
 brag-output/
 .DS_Store
 *.mp4
+
+# Local SQLite session registry (contains customer/owner ids)
+underwriting-agentic-service/data/
