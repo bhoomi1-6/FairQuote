@@ -1,4 +1,3 @@
-from strands import tool
 import boto3
 import json
 import os
@@ -21,12 +20,12 @@ lambda_client = boto3.client(
     aws_secret_access_key=AWS_SECRET_KEY,
 )
 
-@tool(name="dvla_lookup")
-async def dvla_lookup(registration: str):
+async def lookup_vehicle(registration: str):
     """
     Invokes the DVLA Lambda directly by ARN and returns vehicle data.
+    The agent-facing tool (src/intake/tools.py) stores the result as pending intake values.
     """
-    registration = registration.strip().upper()
+    registration = registration.replace(" ", "").strip().upper()
 
     payload = {
         "body": json.dumps({"registrationNumber": registration})

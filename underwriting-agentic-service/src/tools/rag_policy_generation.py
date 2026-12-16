@@ -19,7 +19,7 @@ def rag_clause_retrieval(query: str, policy_id: str = None) -> str:
     """
 
     region = os.environ.get("AWS_REGION", "us-east-1")
-    kb_id = os.environ.get("POLICY_KNOWLEDGE_BASE_ID") or os.environ.get("KNOWLEDGE_BASE_ID")
+    kb_id = os.environ.get("KNOWLEDGE_BASE_ID")
     client = boto3.client("bedrock-agent-runtime", region_name=region)
 
     retrieval_config = {
@@ -58,3 +58,54 @@ def rag_clause_retrieval(query: str, policy_id: str = None) -> str:
 
     except Exception as e:
         return f"Error during clause retrieval: {str(e)}"
+
+
+# ============================
+# Customer-specific retrieval
+# ============================
+
+from typing import Optional
+
+from .clause_selection import select_sections
+
+CLAUSES_PER_SECTION = 3
+# Retrieval searches the whole knowledge base, so ask for more than we keep and
+# then keep only the chunks that came from the section's own document.
+FETCH_PER_SECTION = 15
+
+
+def _source_of(result: dict) -> str:
+    uri = (result.get("location", {}).get("s3Location", {}) or {}).get("uri", "")
+    return uri or result.get("metadata", {}).get("x-amz-bedrock-kb-source-uri", "")
+
+
+def fetch_relevant_clauses(
+    policy_type: str, age: int, car_usage: str, engine_size: Optional[float] = None, client=None
+) -> list:
+    """The clauses that apply to this customer, grouped by section. `client` is for tests."""
+    region = os.environ.get("AWS_REGION", "us-east-1")
+    kb_id = os.environ.get("POLICY_KNOWLEDGE_BASE_ID") or os.environ.get("KNOWLEDGE_BASE_ID")
+    client = client or boto3.client("bedrock-agent-runtime", region_name=region)
+
+    out = []
+    for sec in select_sections(policy_type, age, car_usage, engine_size):
+        response = client.retrieve(
+            knowledgeBaseId=kb_id,
+            retrievalQuery={"text": sec["query"]},
+            retrievalConfiguration={"managedSearchConfiguration": {"numberOfResults": FETCH_PER_SECTION}},
+        )
+        results = response.get("retrievalResults", [])
+        # Only filter when sources are reported; otherwise keep the top results as they are.
+        if any(_source_of(r) for r in results):
+            results = [r for r in results if sec["document"] in _source_of(r)]
+        clauses = [r["content"]["text"] for r in results[:CLAUSES_PER_SECTION] if r.get("content", {}).get("text")]
+        out.append({"section": sec["section"], "reason": sec["reason"], "clauses": clauses})
+    return out
+
+
+def format_clauses(found: list) -> str:
+    blocks = []
+    for item in found:
+        body = "\n\n".join(item["clauses"]) or "No relevant clauses found."
+        blocks.append(f"## {item['section']} (applies because {item['reason']})\n{body}")
+    return "\n\n---\n\n".join(blocks)

@@ -8,8 +8,16 @@ dotenv
 strands-agents
 strands-agents-tools
 boto3
-streamlit
 fastapi
 uvicorn
 bedrock-agentcore[strands-agents]
 google-genai
+pytest
+PyJWT[crypto]
+requests
+python-multipart
+
+# database: SQLAlchemy for the stores, Alembic for Postgres migrations, psycopg 3 as the Postgres driver
+sqlalchemy>=2.0,<2.1
+alembic>=1.13
+psycopg[binary]>=3.1

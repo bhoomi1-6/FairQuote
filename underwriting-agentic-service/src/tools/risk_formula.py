@@ -1,13 +1,9 @@
-# risk_rule_engine.py
+# risk_formula.py
 
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
-
-try:
-    from strands import tool  # type: ignore
-    _HAS_STRANDS = True
-except Exception:
-    _HAS_STRANDS = False
+from datetime import date
+from .schemas import DriverInput, VehicleInput
 
 
 # ============================
@@ -22,7 +18,6 @@ class RiskWeights:
     claims: float = 1.5
     points: float = 1.5
     mileage: float = 0.6
-    vehicle_grade: float = 0.8
     income: float = 0.4
     usage: float = 0.4
 
@@ -34,7 +29,6 @@ class RiskWeights:
             "claims": self.claims,
             "points": self.points,
             "mileage": self.mileage,
-            "vehicle_grade": self.vehicle_grade,
             "income": self.income,
             "usage": self.usage,
         }
@@ -51,6 +45,8 @@ def _age_factor(age: int) -> float:
     if 56 <= age <= 70: return 0.35
     return 0.60
 
+# Occupation and postcode are free text, so "not one of the listed groups" is a real category with its
+# own rate, not missing data (a missing value is rejected by the schema before this is reached).
 def _occupation_factor(job: str) -> float:
     j = (job or "").lower()
     high = ["delivery", "taxi", "driver", "construction", "bartend"]
@@ -86,34 +82,34 @@ def _mileage_factor(m: int) -> float:
     if m <= 15000: return 0.15
     return 0.35
 
-def _vehicle_grade_factor(g: float) -> float:
-    if g < 10: return 0.05
-    if g <= 20: return 0.25
-    if g <= 30: return 0.55
-    return 0.85
+# income and usage are closed sets (the schema rejects anything else), so an unknown value here is a
+# bug upstream: raise instead of quietly pricing it as an average customer.
+_INCOME_FACTORS = {"low": 0.25, "medium": 0.10, "high": 0.0}
+_USAGE_FACTORS = {"commercial": 0.4, "commute": 0.15, "social": 0.05}
+
 
 def _income_factor(inc: str) -> float:
-    i = (inc or "").lower()
-    if i == "low": return 0.25
-    if i == "medium": return 0.10
-    if i == "high": return 0.0
-    return 0.12
+    try:
+        return _INCOME_FACTORS[inc]
+    except (KeyError, TypeError):
+        raise ValueError(f"income must be one of {sorted(_INCOME_FACTORS)}, got {inc!r}")
 
 def _usage_factor(u: str) -> float:
-    use = (u or "").lower()
-    if use == "commercial": return 0.4
-    if use == "commute": return 0.15
-    return 0.05  # social
+    try:
+        return _USAGE_FACTORS[u]
+    except (KeyError, TypeError):
+        raise ValueError(f"car_usage must be one of {sorted(_USAGE_FACTORS)}, got {u!r}")
 
 
 # ============================
 # 3. VEHICLE BASE PREMIUM
 # ============================
 
-def compute_base_premium(vehicle: Dict[str, Any]) -> float:
-    grade = float(vehicle.get("insurance_grade", 15))
-    year = int(vehicle.get("year", 2020))
-    engine = float(vehicle.get("engine_size", 1.4))
+def compute_base_premium(vehicle: Dict[str, Any], current_year: Optional[int] = None) -> float:
+    v = VehicleInput.model_validate(vehicle)
+    grade = float(v.insurance_grade)
+    year = int(v.year)
+    engine = float(v.engine_size)
 
     base = 300.0
 
@@ -124,7 +120,9 @@ def compute_base_premium(vehicle: Dict[str, Any]) -> float:
     elif engine < 2.0: base += 70
     else: base += 120
 
-    age = 2025 - year
+    this_year = current_year or date.today().year   # updates itself every January
+
+    age = this_year - year
     if age > 12: base += 40
     elif age < 3: base += 30
 
@@ -135,21 +133,32 @@ def compute_base_premium(vehicle: Dict[str, Any]) -> float:
 # 4. RISK ENGINE
 # ============================
 
-def compute_rule_based_risk(user: Dict[str, Any], weights: Optional[Dict[str, float]] = None):
+def compute_rule_based_risk(user: Dict[str, Any], vehicle: Dict[str, Any], weights: Optional[Dict[str, float]] = None):
+    u = DriverInput.model_validate(user)
+    VehicleInput.model_validate(vehicle)   # validated, but the grade is priced in the base premium only
+    default = RiskWeights().as_dict()
 
-    default = RiskWeights()
-    w = default.as_dict() if weights is None else {**default.as_dict(), **weights}
+    if weights:
+        unknown = set(weights) - set(default)
+        if unknown:
+            raise ValueError(f"Unknown weight keys: {sorted(unknown)}")
+        negative = sorted(k for k, v in weights.items() if v < 0)
+        if negative:
+            raise ValueError(f"Weights must be non-negative: {negative}")
+
+    w = {**default, **(weights or {})}
+    if sum(w.values()) <= 0:
+        raise ValueError("Weights must sum to a positive number")
 
     factors = {
-        "age": _age_factor(int(user.get("age", 35))),
-        "occupation": _occupation_factor(user.get("occupation", "")),
-        "postcode": _postcode_factor(user.get("postcode", "")),
-        "claims": _claims_factor(int(user.get("claim_history", 0))),
-        "points": _points_factor(int(user.get("driving_history_points", 0))),
-        "mileage": _mileage_factor(int(user.get("annual_mileage", 10000))),
-        "vehicle_grade": _vehicle_grade_factor(float(user.get("insurance_grade", 15))),
-        "income": _income_factor(user.get("income", "medium")),
-        "usage": _usage_factor(user.get("car_usage", "commute")),
+        "age": _age_factor(u.age),
+        "occupation": _occupation_factor(u.occupation),
+        "postcode": _postcode_factor(u.postcode),
+        "claims": _claims_factor(u.claim_history),
+        "points": _points_factor(u.driving_history_points),
+        "mileage": _mileage_factor(u.annual_mileage),
+        "income": _income_factor(u.income),
+        "usage": _usage_factor(u.car_usage),
     }
 
     breakdown = {}
@@ -181,22 +190,11 @@ def compute_rule_based_risk(user: Dict[str, Any], weights: Optional[Dict[str, fl
 # 5. RISK ENGINE + BASE PREMIUM
 # ============================
 
-def compute_rule_based_risk_with_base(user: Dict[str, Any], vehicle: Dict[str, Any]):
-    risk = compute_rule_based_risk(user)
-    base = compute_base_premium(vehicle)
+def compute_rule_based_risk_with_base(
+    user: Dict[str, Any], vehicle: Dict[str, Any], current_year: Optional[int] = None
+):
+    risk = compute_rule_based_risk(user, vehicle)
+    base = compute_base_premium(vehicle, current_year)
 
     risk["base_premium"] = base
     return risk
-
-
-# ============================
-# 6. STRANDS TOOL
-# ============================
-
-if _HAS_STRANDS:
-    @tool(name="risk_rule_engine")
-    def risk_rule_engine_tool(user: Dict[str, Any], vehicle: Dict[str, Any]):
-        return compute_rule_based_risk_with_base(user, vehicle)
-else:
-    def risk_rule_engine_tool(user: Dict[str, Any], vehicle: Dict[str, Any]):
-        return compute_rule_based_risk_with_base(user, vehicle)
