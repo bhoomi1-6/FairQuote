@@ -24,6 +24,7 @@ Getting car insurance usually means long forms, repeated document uploads, and a
 ## Features
 
 - **Conversational intake** that asks for everything still missing, grouped in one message
+- **Saved conversations** in a sidebar: each card shows the first message and when it started, with a delete button (up to 5 per user)
 - **Document extraction** from a driving licence or vehicle document using Landing AI
 - **Vehicle lookup** by registration number through AWS Lambda (mock DVLA data)
 - **Customer confirmation** of any value that came from a lookup or a document, before it is used
@@ -157,11 +158,12 @@ The backend suite uses SQLite by default and can also run against a scratch Post
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/health` | Health check |
-| `POST` | `/sessions/create` | Create a session owned by the caller |
+| `GET` | `/sessions` | The caller's conversations, newest first, with the first message of each |
+| `POST` | `/sessions/create` | Start a conversation. Returns an unused one if they already have it; `409` at the limit (5) |
 | `GET` | `/sessions/count` | Number of registered sessions |
 | `GET` | `/sessions/{id}/status` | Session status, including whether a message is in progress |
 | `GET` | `/sessions/{id}/history` | Conversation history |
-| `DELETE` | `/sessions/{id}` | Delete a session and its data |
+| `DELETE` | `/sessions/{id}` | Delete a conversation: its database rows and its messages in AgentCore Memory |
 | `POST` | `/chat` | Send a message: `{"session_id": "...", "message": "..."}` |
 | `POST` | `/chat/upload` | Send a message with a PDF, PNG or JPEG (multipart) |
 | `GET` | `/sessions/{id}/intake/pending` | Lookup and document values awaiting confirmation |

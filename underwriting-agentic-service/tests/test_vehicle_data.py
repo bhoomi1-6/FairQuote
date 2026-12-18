@@ -182,3 +182,34 @@ def test_the_risk_path_raises_without_an_engine_size():
 def test_a_missing_or_nonsense_engine_size_is_never_replaced_by_a_default(bad):
     with pytest.raises(ValidationError):
         compute_base_premium({**NO_ENGINE, "engine_size": bad}, 2026)
+
+
+# ---- the lookup result carries the fresh list of what to ask, so the first message is complete
+def test_the_lookup_returns_a_status_that_already_knows_what_it_did_not_provide(svc, monkeypatch):
+    import asyncio
+    from src.intake import tools
+
+    async def fake_lookup(registration):
+        return {"statusCode": 200, "body": COROLLA}
+    monkeypatch.setattr(tools, "lookup_vehicle", fake_lookup)
+    lookup = next(t for t in tools.build_intake_tools(svc) if t.tool_name == "dvla_lookup")
+
+    result = asyncio.run(lookup(registration="AA02AAA"))
+    assert result["found"] is True
+    groups = {g["title"]: [i["field"] for i in g["items"]] for g in result["intake_status"]["groups"]}
+    assert groups["Your vehicle"] == ["engine_size", "pending_confirmation"]       # engine size is asked in the same message
+    assert "registration" not in groups["Your vehicle"]                            # the lookup has been done
+    assert "About you" in groups and "Your cover" in groups
+    assert "intake_status.groups" in result["next_step"]
+
+
+def test_a_failed_lookup_still_asks_for_the_registration(svc, monkeypatch):
+    import asyncio
+    from src.intake import tools
+
+    async def not_found(registration):
+        return {"statusCode": 404, "body": {"error": "not found"}}
+    monkeypatch.setattr(tools, "lookup_vehicle", not_found)
+    lookup = next(t for t in tools.build_intake_tools(svc) if t.tool_name == "dvla_lookup")
+    result = asyncio.run(lookup(registration="ZZ00ZZZ"))
+    assert result["found"] is False and "intake_status" not in result

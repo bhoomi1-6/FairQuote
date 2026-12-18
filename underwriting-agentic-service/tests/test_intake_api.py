@@ -151,3 +151,39 @@ def test_the_assistants_reply_is_recorded_for_the_intake_handoff(client):
     assert main.intake_store.customer_messages(sid) == ["no claims at all"]
     assert main.intake_store.last_assistant_message(sid) == "hello"        # the stub agent's reply
     assert "hello" in IntakeService(sid, main.intake_store).handoff_prompt("")
+
+
+# ---- confirming must not make the assistant ask everything again
+FULL_RECORD = {
+    "age": 34, "occupation": "nurse", "postcode": "M12", "claim_history": 0, "driving_history_points": 0,
+    "annual_mileage": 8000, "income": "medium", "car_usage": "commute", "engine_size": 1.4,
+    "policy_type": "COMP", "policy_type_source": "user",
+}
+
+
+def test_confirm_says_not_ready_while_other_details_are_still_missing(client):
+    sid = _new_session(client)
+    _seed(sid)                                                   # only the lookup's year and insurance group
+    version = _pending(client, sid)["version"]
+    body = _confirm(client, sid, {"version": version, "confirm": ["year", "insurance_grade"]}).json()
+    assert body["ready"] is False and body["pending"] == []
+
+
+def test_confirm_says_ready_once_the_confirmed_values_were_the_last_thing_missing(client):
+    sid = _new_session(client)
+    for field, value in FULL_RECORD.items():
+        main.intake_store.save_user_field(sid, field, value)
+    _seed(sid)
+    version = _pending(client, sid)["version"]
+    assert _confirm(client, sid, {"version": version, "confirm": ["year", "insurance_grade"]}).json()["ready"] is True
+
+
+def test_confirm_is_not_ready_while_something_else_still_awaits_confirmation(client):
+    sid = _new_session(client)
+    for field, value in FULL_RECORD.items():
+        main.intake_store.save_user_field(sid, field, value)
+    _seed(sid)                                                   # year and insurance group, from the lookup
+    main.intake_store.replace_pending(sid, "document", {"age": 41})     # and an age read from a document
+    version = _pending(client, sid)["version"]
+    body = _confirm(client, sid, {"version": version, "confirm": ["year", "insurance_grade"]}).json()
+    assert body["ready"] is False and [p["field"] for p in body["pending"]] == ["age"]

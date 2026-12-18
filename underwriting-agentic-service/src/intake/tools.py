@@ -63,7 +63,11 @@ def build_intake_tools(svc: IntakeService) -> list:
             "found": True,
             "vehicle": {k: body.get(k) for k in ("registration", "make", "model", "year")},
             **recorded,
-            "next_step": "Show the customer these details and ask them to confirm them in the app.",
+            # newer than the status at the start of this turn: it now knows what the lookup did and didn't provide,
+            # so the list you ask the customer for must be built from THIS, not from the earlier status
+            "intake_status": svc.status(),
+            "next_step": ("Show the customer these details and ask them to confirm them in the app, and in the same "
+                          "message ask for everything in intake_status.groups, as written."),
         }
 
     return [save_intake_fields, get_intake_status, dvla_lookup]

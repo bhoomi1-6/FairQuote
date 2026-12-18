@@ -32,6 +32,12 @@ export function MessageView({ message }: { message: ChatMessage }) {
           {message.content}
         </p>
       );
+    case "info":
+      return (
+        <p role="status" className="whitespace-pre-line rounded-xl border border-border px-4 py-2.5 text-sm text-muted">
+          ✓ {message.content}
+        </p>
+      );
     case "error":
       return (
         <p role="alert" className="whitespace-pre-line rounded-xl bg-error-bg px-4 py-3 text-sm text-error-fg">

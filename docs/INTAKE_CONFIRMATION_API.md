@@ -46,7 +46,7 @@ list means there is nothing to show.
 
 | Status | Meaning | What the card should do |
 |---|---|---|
-| 200 | Saved. Body: `{"confirmed": [...], "version": ..., "pending": [...]}` (what is still pending) | Close the card or show the rest |
+| 200 | Saved. Body: `{"confirmed": [...], "ready": bool, "version": ..., "pending": [...]}` (what is still pending). `ready` is true when nothing else is missing | Close the card. Only if `ready` is true, send the follow-up message below; otherwise let the customer carry on typing |
 | 409 | The pending set changed since the card was loaded (for example a new lookup) | Reload with GET and show the new values |
 | 422 | `detail.problems` lists `{field, kind, reason}` for rejected corrections, or a string if a field wasn't pending / nothing was sent | Show the reason next to the field, keep the card open |
 | 404 | Not the session's owner, or no such session | Treat as an error |
@@ -58,5 +58,6 @@ Fields the customer types directly into the chat need no confirmation.
 - One row per pending field: label, editable value, and where it came from ("From your DVLA lookup",
   "From your uploaded document").
 - A single "Confirm" button posts every row: unchanged rows in `confirm`, edited rows in `corrections`.
-- After a 200, tell the agent by sending any chat message (for example "Done"); it then reads what was
-  confirmed. A new DVLA lookup or upload replaces the pending values for its source and clears their confirmation.
+- After a 200 with `ready: true`, tell the agent by sending a chat message (marked `"kind": "app_confirmation"`); it then
+  finalises and quotes. With `ready: false` don't send anything: the customer still has details to give, and a message
+  here would only make the assistant ask for them all again. It sees what was confirmed the next time they write. A new DVLA lookup or upload replaces the pending values for its source and clears their confirmation.

@@ -17,6 +17,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from src.agents.orchestrator import OrchestratorAgent
+from src.api.agentcore import purge_session as purge_agentcore_session
 from src.api.auth import Principal, get_current_user, validate_auth_config
 from src.api.sessions import SessionStore, is_valid_session_id, memory_ids
 from src.config.retry import is_transient_failure, retry_delay_seconds
@@ -49,6 +50,8 @@ TIMEOUT_DETAIL = ("The AI service is busy and this is taking longer than expecte
 # the customer is told to resend while this turn is still running and holding the session, and gets a 409.
 # Throttled model calls retry and the retries stack across agents, so without a limit a turn can run for minutes.
 TURN_TIMEOUT_SECONDS = float(os.getenv("TURN_TIMEOUT_SECONDS", "50"))
+# How many conversations one user may keep. Reaching it blocks a new one until they delete one; nothing is deleted for them.
+MAX_SESSIONS_PER_USER = int(os.getenv("MAX_SESSIONS_PER_USER", "5"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 MAX_DOCUMENT_CHARS = 20_000      # extracted text passed to the LLM
 MAX_CACHED_AGENTS = 256
@@ -287,9 +290,25 @@ async def root():
 @app.post("/sessions/create", response_model=SessionResponse)
 async def create_session(user: Principal = Depends(get_current_user)):
     """Create a new conversation session owned by the caller. The id is server-generated."""
+    existing = await asyncio.to_thread(store.list_for_owner, user.user_id)
+    unused = next((s for s in existing if s["preview"] is None), None)
+    if unused:
+        # They already have a conversation they haven't typed in: use that one, so repeated clicks on
+        # "New conversation" don't fill the limit with empty ones.
+        return SessionResponse(session_id=unused["session_id"], status="reused")
+    if len(existing) >= MAX_SESSIONS_PER_USER:
+        raise HTTPException(
+            status_code=409,
+            detail=f"You have {MAX_SESSIONS_PER_USER} conversations, which is the limit. Delete one to start a new one.")
     session_id = str(uuid.uuid4())
     await asyncio.to_thread(store.create, session_id, user.user_id)
     return SessionResponse(session_id=session_id, status="created")
+
+@app.get("/sessions")
+async def list_sessions(user: Principal = Depends(get_current_user)):
+    """The caller's conversations, newest first, with the first message of each."""
+    sessions = await asyncio.to_thread(store.list_for_owner, user.user_id)
+    return {"sessions": sessions, "limit": MAX_SESSIONS_PER_USER}
 
 @app.get("/sessions/count")
 async def count_sessions(user: Principal = Depends(get_current_user)):
@@ -318,13 +337,25 @@ async def get_session_status(session_id: str, user: Principal = Depends(get_curr
 
 @app.delete("/sessions/{session_id}")
 async def delete_session(session_id: str, user: Principal = Depends(get_current_user)):
-    """Remove the session. (AgentCore Memory has no delete API; the id simply stops resolving.)"""
+    """Remove the conversation: its database rows, and its messages in AgentCore Memory."""
     await _authorize_session(session_id, user)
+    lock = _locks.get(session_id)
+    if lock and lock.locked():
+        # A reply is still being written: deleting now would leave rows behind when it finishes.
+        raise HTTPException(status_code=409, detail="A message is still being processed for this conversation. "
+                                                    "Please wait for it to finish, then delete it.")
     await asyncio.to_thread(store.delete, session_id, user.user_id)
     await asyncio.to_thread(intake_store.delete, session_id)
     _agents.pop(session_id, None)
     _locks.pop(session_id, None)
-    return {"session_id": session_id, "status": "deleted"}
+    try:
+        await asyncio.to_thread(purge_agentcore_session, session_id, user.user_id)
+        memory_purged = True
+    except Exception:
+        # The database copy is already gone and the id no longer resolves; say the AWS copy needs another try.
+        logger.exception("Could not delete AgentCore events for session %s", session_id)
+        memory_purged = False
+    return {"session_id": session_id, "status": "deleted", "memory_purged": memory_purged}
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest, user: Principal = Depends(get_current_user)):
@@ -410,7 +441,11 @@ async def confirm_pending_intake(session_id: str, body: ConfirmRequest,
         raise HTTPException(status_code=409, detail="The pending details have changed; reload and review them again")
     except NotPending as e:
         raise HTTPException(status_code=422, detail=f"Not waiting for confirmation: {e.fields}")
-    return {"confirmed": confirmed, **await asyncio.to_thread(_pending_view, session_id)}
+    # ready: nothing else is missing, so the assistant can go on to the final check and the quote. If something
+    # still is, the customer carries on in the chat and no assistant turn is needed just for a button press.
+    status = await asyncio.to_thread(IntakeService(session_id, intake_store).status)
+    return {"confirmed": confirmed, "ready": status["ready_for_final_check"],
+            **await asyncio.to_thread(_pending_view, session_id)}
 
 @app.get("/sessions/{session_id}/policy")
 async def get_policy_document(session_id: str, format: str = "json",

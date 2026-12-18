@@ -21,6 +21,7 @@ const POLICY = { markdown: "## Coverage\n- Accidental damage", policy_type: "COM
 
 function routes(extra: Record<string, Handler> = {}): Record<string, Handler> {
   return {
+    "GET sessions": { body: { sessions: [], limit: 5 } },
     "POST sessions/create": { body: { session_id: SID } },
     [`GET sessions/${SID}/intake/pending`]: { body: { version: "v0", pending: [] } },
     "POST chat": chatReply("Hello! Let's get you a quote."),
@@ -91,7 +92,7 @@ describe("chatting", () => {
     await say(user, "I'd like a quote");
     expect(await screen.findByText("quote", { selector: "strong" })).toBeInTheDocument();
     expect(screen.getByText("I'd like a quote")).toBeInTheDocument();
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(within(screen.getByRole("log")).getAllByRole("listitem")).toHaveLength(2);
     expect(backend.to("POST chat")[0].json).toEqual({ session_id: SID, message: "I'd like a quote", kind: "message" });
   });
 
@@ -195,11 +196,11 @@ describe("confirming DVLA and document details", () => {
     expect(within(card).getAllByText("From your DVLA lookup")).toHaveLength(2);
   });
 
-  it("confirms unchanged values, then tells the assistant as the app (not as the customer)", async () => {
+  it("confirms unchanged values and, when that was the last thing missing, tells the assistant as the app (not as the customer)", async () => {
     const card = withCard();
     const { user, backend } = await renderChat({
       [`GET sessions/${SID}/intake/pending`]: card.get,
-      [`POST sessions/${SID}/intake/confirm`]: () => { card.clear(); return { body: { confirmed: ["year", "engine_size"] } }; },
+      [`POST sessions/${SID}/intake/confirm`]: () => { card.clear(); return { body: { confirmed: ["year", "engine_size"], ready: true } }; },
     });
     await say(user, "AA02AAA");
     await user.click(await screen.findByRole("button", { name: "Confirm these details" }));
@@ -210,6 +211,34 @@ describe("confirming DVLA and document details", () => {
     const chats = backend.to("POST chat").map((c) => c.json);
     expect(chats[1]).toEqual({ session_id: SID, message: "I've confirmed my details in the app.", kind: "app_confirmation" });
     await waitFor(() => expect(screen.queryByRole("form", { name: "Confirm these details" })).toBeNull());
+  });
+
+  it("does not start an assistant turn when other details are still missing, so it doesn't ask for them all again", async () => {
+    const card = withCard();
+    const { user, backend } = await renderChat({
+      [`GET sessions/${SID}/intake/pending`]: card.get,
+      [`POST sessions/${SID}/intake/confirm`]: () => { card.clear(); return { body: { confirmed: ["year", "engine_size"], ready: false } }; },
+    });
+    await say(user, "AA02AAA");
+    await user.click(await screen.findByRole("button", { name: "Confirm these details" }));
+    expect(await screen.findByText(/those details are confirmed/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Confirm these details" })).toBeNull());
+    expect(backend.to("POST chat")).toHaveLength(1);                         // only the customer's own message
+    expect(screen.queryByText(/I've confirmed my details in the app\./)).toBeNull();
+    expect(screen.queryByText("Thinking…")).toBeNull();
+    // and they can carry on straight away with everything else, as a normal message
+    await say(user, "I'm 34, a nurse, M12");
+    await waitFor(() => expect(backend.to("POST chat")).toHaveLength(2));
+    expect(backend.to("POST chat")[1].json).toEqual({ session_id: SID, message: "I'm 34, a nurse, M12", kind: "message" });
+  });
+
+  it("lets the customer type their other details while the card is still open", async () => {
+    const { user, backend } = await renderChat({ [`GET sessions/${SID}/intake/pending`]: { body: PENDING } });
+    await say(user, "AA02AAA");
+    await screen.findByRole("form", { name: "Confirm these details" });
+    await say(user, "I'm 34, a nurse, postcode M12");
+    await waitFor(() => expect(backend.to("POST chat")).toHaveLength(2));
+    expect(screen.getByRole("form", { name: "Confirm these details" })).toBeInTheDocument();   // still there to confirm
   });
 
   it("sends an edited value as a correction", async () => {
@@ -348,20 +377,17 @@ describe("uploading a document", () => {
 });
 
 describe("new conversation and sign out", () => {
-  it("creates the new session first, then deletes the old one", async () => {
+  it("starts a new conversation and keeps the old one (nothing is deleted)", async () => {
     const { user, backend } = await renderChat({
-      [`DELETE sessions/${SID}`]: { body: { status: "deleted" } },
       [`GET sessions/${OTHER}/intake/pending`]: { body: { version: "v0", pending: [] } },
     });
     await say(user, "hello");
     await screen.findByText(/Hello!/);
     backend.set("POST sessions/create", { body: { session_id: OTHER } });
-    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("button", { name: /New conversation/ }));
     await waitFor(() => expect(window.location.search).toBe(`?sid=${OTHER}`));
-    expect(screen.queryByText("hello")).toBeNull();
-    await waitFor(() => expect(backend.to(`DELETE sessions/${SID}`)).toHaveLength(1));
-    const order = backend.calls.map((c) => `${c.method} ${c.path}`);
-    expect(order.indexOf("POST sessions/create", 1)).toBeLessThan(order.indexOf(`DELETE sessions/${SID}`));
+    expect(screen.queryByText("hello")).toBeNull();                          // a clean chat window
+    expect(backend.calls.some((c) => c.method === "DELETE")).toBe(false);    // the old conversation was not deleted
   });
 
   it("keeps the current conversation if a new one can't be created", async () => {
@@ -369,11 +395,10 @@ describe("new conversation and sign out", () => {
     await say(user, "hello");
     await screen.findByText(/Hello!/);
     backend.set("POST sessions/create", { status: 503, body: { detail: UNAVAILABLE } });
-    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await user.click(screen.getByRole("button", { name: /New conversation/ }));
     expect(await screen.findByText(UNAVAILABLE)).toBeInTheDocument();
     expect(screen.getByText("hello")).toBeInTheDocument();
     expect(window.location.search).toBe(`?sid=${SID}`);
-    expect(backend.to(`DELETE sessions/${SID}`)).toHaveLength(0);
   });
 
   it("signs out with a POST to the sign-out route", async () => {
@@ -432,7 +457,7 @@ describe("a message sent while the server is still working on an earlier one (40
     let chats = 0;
     const { user, backend } = await renderChat({
       [`GET sessions/${SID}/intake/pending`]: { body: PENDING },
-      [`POST sessions/${SID}/intake/confirm`]: { body: {} },
+      [`POST sessions/${SID}/intake/confirm`]: { body: { ready: true } },
       "POST chat": () => (++chats === 2 ? BUSY : chatReply("ok")),
       [`GET sessions/${SID}/status`]: { body: { busy: false } },
     });

@@ -7,7 +7,7 @@ const ID = "11111111-2222-3333-4444-555555555555";
 
 describe("which backend calls the proxy forwards", () => {
   it.each([
-    ["POST", ["sessions", "create"]],
+    ["POST", ["sessions", "create"]], ["GET", ["sessions"]],
     ["GET", ["sessions", ID, "history"]], ["GET", ["sessions", ID, "status"]], ["GET", ["sessions", ID, "policy"]],
     ["GET", ["sessions", ID, "intake", "pending"]], ["POST", ["sessions", ID, "intake", "confirm"]],
     ["DELETE", ["sessions", ID]], ["POST", ["chat"]], ["POST", ["chat", "upload"]],
@@ -17,6 +17,7 @@ describe("which backend calls the proxy forwards", () => {
 
   it.each([
     ["GET", ["sessions", "count"]],                        // global numbers: not for customers
+    ["POST", ["sessions"]], ["DELETE", ["sessions"]], ["PUT", ["sessions"]],
     ["GET", ["health"]], ["GET", ["docs"]], ["GET", ["openapi.json"]],
     ["GET", ["chat"]], ["PUT", ["chat"]], ["DELETE", ["chat"]],
     ["POST", ["sessions", ID, "history"]],

@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 import sqlalchemy as sa
 
 from src.db import engine as db
-from src.db.tables import sessions
+from src.db.tables import customer_messages, sessions
 
 
 def is_valid_session_id(session_id: str) -> bool:
@@ -40,6 +40,26 @@ class SessionStore:
     def __init__(self, path: Optional[str] = None):
         self.engine = db.engine_for(path)
         db.ensure_schema(self.engine)
+
+    def list_for_owner(self, owner_id: str, preview_chars: int = 120) -> list:
+        """This user's conversations, newest first: id, start time, and the first thing they typed (None if nothing yet)."""
+        first_message = (
+            sa.select(customer_messages.c.text)
+            .where(customer_messages.c.session_id == sessions.c.session_id)
+            .order_by(customer_messages.c.id).limit(1).scalar_subquery()
+        )
+        with self.engine.begin() as conn:
+            rows = conn.execute(
+                sa.select(sessions.c.session_id, sessions.c.created_at, first_message.label("preview"))
+                .where(sessions.c.owner_id == owner_id)
+                .order_by(sessions.c.created_at.desc(), sessions.c.session_id)
+            ).all()
+        out = []
+        for session_id, created_at, preview in rows:
+            text = " ".join((preview or "").split())
+            out.append({"session_id": session_id, "created_at": created_at,
+                        "preview": (text[:preview_chars].rstrip() + "…") if len(text) > preview_chars else (text or None)})
+        return out
 
     def create(self, session_id: str, owner_id: str) -> None:
         with self.engine.begin() as conn:

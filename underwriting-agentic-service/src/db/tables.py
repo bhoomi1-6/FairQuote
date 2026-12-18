@@ -42,6 +42,7 @@ sessions = sa.Table(
     sa.Column("session_id", sa.Text, primary_key=True),
     sa.Column("owner_id", sa.Text, nullable=False),
     sa.Column("created_at", _EPOCH, nullable=False),
+    sa.Index("ix_sessions_owner_created", "owner_id", "created_at"),     # the conversation list
 )
 
 intake_fields = sa.Table(

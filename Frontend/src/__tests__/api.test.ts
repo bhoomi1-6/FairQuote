@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ServiceUnavailable, SessionBusy, SessionNotFound, SignedOut, ApiError, api } from "@/lib/api";
+import { ServiceUnavailable, SessionBusy, SessionLimit, SessionNotFound, SignedOut, ApiError, api } from "@/lib/api";
 import { SID, UNAVAILABLE, chatReply, mockBackend } from "./backend";
 
 describe("api client", () => {
@@ -76,6 +76,28 @@ describe("api client", () => {
     const form = backend.calls[0].form!;
     expect(form.get("session_id")).toBe(SID);
     expect((form.get("file") as File).name).toBe("licence.pdf");
+  });
+
+  it("lists conversations, and reads a delete that was refused because a reply is still running as busy", async () => {
+    mockBackend({
+      "GET sessions": { body: { sessions: [{ session_id: SID, created_at: 1, preview: "hi" }], limit: 5 } },
+      [`DELETE sessions/${SID}`]: { status: 409, body: { detail: "still being processed" } },
+    });
+    expect((await api.listSessions()).sessions[0].preview).toBe("hi");
+    await expect(api.deleteSession(SID)).rejects.toBeInstanceOf(SessionBusy);
+  });
+
+  it("reads a 409 when starting a conversation as hitting the limit, with the backend's wording", async () => {
+    mockBackend({ "POST sessions/create": { status: 409, body: { detail: "You have 5 conversations, which is the limit." } } });
+    const error = await api.createSession().catch((e) => e);
+    expect(error).toBeInstanceOf(SessionLimit);
+    expect(error.message).toBe("You have 5 conversations, which is the limit.");
+  });
+
+  it("deletes a conversation", async () => {
+    const backend = mockBackend({ [`DELETE sessions/${SID}`]: { body: { status: "deleted", memory_purged: true } } });
+    expect((await api.deleteSession(SID)).status).toBe("deleted");
+    expect(backend.calls[0].method).toBe("DELETE");
   });
 
   it("builds the markdown download link", () => {

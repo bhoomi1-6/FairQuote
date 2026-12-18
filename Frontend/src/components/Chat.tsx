@@ -2,14 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, ServiceUnavailable, SessionBusy, SessionNotFound, SignedOut, api, newId } from "@/lib/api";
+import { ApiError, ServiceUnavailable, SessionBusy, SessionLimit, SessionNotFound, SignedOut, api, newId } from "@/lib/api";
 import { BUSY_NOTICE, RESUMING_NOTICE, STILL_BUSY_NOTICE, waitUntilIdle } from "@/lib/idle";
-import { FOLLOW_UP_MESSAGE, describeFailure } from "@/lib/intake";
-import type { ChatMessage, ConfirmPayload, MessageKind, PendingResponse, Role } from "@/lib/types";
+import { CONFIRMED_NOTICE, FOLLOW_UP_MESSAGE, describeFailure } from "@/lib/intake";
+import type { ChatMessage, ConfirmPayload, MessageKind, PendingResponse, Role, SessionSummary } from "@/lib/types";
 import { Composer } from "./Composer";
 import { ConfirmCard } from "./ConfirmCard";
 import { MessageView } from "./MessageView";
 import { PolicyViewer } from "./PolicyViewer";
+import { Sidebar } from "./Sidebar";
 
 const STORAGE_KEY = "fairquote:session";
 const UPLOAD_PROMPT = "Please extract all relevant details.";
@@ -27,6 +28,9 @@ export default function Chat({ userLabel }: { userLabel: string }) {
   const [policyOpen, setPolicyOpen] = useState(false);
   const [policyKey, setPolicyKey] = useState(0);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<SessionSummary[]>([]);
+  const [limit, setLimit] = useState(5);
+  const [drawerOpen, setDrawerOpen] = useState(false);          // the conversation list on small screens
 
   const sessionRef = useRef<string | null>(null);
   const busyRef = useRef(false);
@@ -61,6 +65,14 @@ export default function Chat({ userLabel }: { userLabel: string }) {
     } catch { /* leave the card as it was */ }
   }, []);
 
+  const refreshList = useCallback(async () => {
+    try {
+      const data = await api.listSessions();
+      setConversations(data.sessions);
+      setLimit(data.limit);
+    } catch { /* keep the list as it was */ }
+  }, []);
+
   // Reopened the page while the server is still working on the last message (it keeps going after a refresh):
   // say so, wait for it, then show the reply that appears in the history.
   const watchBusy = useCallback(async (sid: string) => {
@@ -85,8 +97,9 @@ export default function Chat({ userLabel }: { userLabel: string }) {
     const { session_id } = await api.createSession();
     adopt(session_id);
     if (notice) push("notice", notice);
+    void refreshList();
     return session_id;
-  }, [adopt, push]);
+  }, [adopt, push, refreshList]);
 
   // Resume the session in the URL (or the last one), or start a new one. The id is only a pointer: the backend
   // checks that this user owns it, and a 404 means "not yours or deleted", so a new one is made.
@@ -99,10 +112,15 @@ export default function Chat({ userLabel }: { userLabel: string }) {
         try {
           wanted = new URLSearchParams(window.location.search).get("sid") ?? localStorage.getItem(STORAGE_KEY);
         } catch { /* no storage */ }
+        if (!wanted) {
+          // Nothing remembered in this browser: open their latest conversation rather than starting another.
+          try { wanted = (await api.listSessions()).sessions[0]?.session_id ?? null; } catch { /* start a new one */ }
+        }
         if (wanted) {
           try {
             const history = await api.history(wanted);
             adopt(wanted, history);
+            void refreshList();
             await refreshPending(wanted);
             await watchBusy(wanted);
             return;
@@ -117,7 +135,7 @@ export default function Chat({ userLabel }: { userLabel: string }) {
         setBootError(e instanceof ServiceUnavailable ? e.message : "Could not start a conversation. Please try again.");
       }
     })();
-  }, [adopt, refreshPending, router, startFresh, watchBusy]);
+  }, [adopt, refreshList, refreshPending, router, startFresh, watchBusy]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
@@ -146,7 +164,8 @@ export default function Chat({ userLabel }: { userLabel: string }) {
       setPolicyKey((k) => k + 1);
     }
     await refreshPending(sid);
-  }, [refreshPending]);
+    void refreshList();                                      // the first message becomes this conversation's card title
+  }, [refreshList, refreshPending]);
 
   const send = useCallback(async (text: string, kind: MessageKind = "message", resend = false) => {
     const sid = sessionRef.current;
@@ -207,7 +226,16 @@ export default function Chat({ userLabel }: { userLabel: string }) {
     try {
       const outcome = await api.confirm(sid, payload);
       if (outcome.status === 200) {
-        await send(FOLLOW_UP_MESSAGE, "app_confirmation");     // lets the assistant carry on
+        // Only start an assistant turn if confirming was the last thing missing (so it can finalise and quote).
+        // Otherwise the customer still has details to give: a turn here would only make the assistant ask for all
+        // of them again, and they could not add anything alongside the confirmation.
+        const ready = (outcome.detail as { ready?: boolean } | null)?.ready === true;
+        if (ready) {
+          await send(FOLLOW_UP_MESSAGE, "app_confirmation");
+        } else {
+          push("info", CONFIRMED_NOTICE);
+          await refreshPending(sid);
+        }
         return { ok: true };
       }
       const { message, reload } = describeFailure(outcome.status, outcome.detail);
@@ -223,16 +251,75 @@ export default function Chat({ userLabel }: { userLabel: string }) {
     }
   }, [handleFailure, push, refreshPending, send]);
 
-  const newConversation = useCallback(async () => {
-    const old = sessionRef.current;
+  // Open a conversation that already exists (loads its history, which AgentCore Memory kept).
+  const openSession = useCallback(async (sid: string) => {
+    const history = await api.history(sid);
+    adopt(sid, history);
+    void refreshList();
+    await refreshPending(sid);
+    await watchBusy(sid);
+  }, [adopt, refreshList, refreshPending, watchBusy]);
+
+  const switchTo = useCallback(async (sid: string) => {
+    if (busyRef.current || sid === sessionRef.current) return;   // not while a reply is being written
+    setDrawerOpen(false);
     try {
-      const { session_id } = await api.createSession();      // create first: a failure leaves the current one alone
-      adopt(session_id);
-      if (old) void api.deleteSession(old);
+      await openSession(sid);
+    } catch (e) {
+      if (e instanceof SessionNotFound) {
+        push("notice", "That conversation is no longer available.");
+        await refreshList();
+      } else {
+        await handleFailure(e, null);
+      }
+    }
+  }, [handleFailure, openSession, push, refreshList]);
+
+  // Start a new conversation. The current one is kept (it stays in the list); the backend hands back an unused one if
+  // they already have it, and refuses at the limit, in which case they need to delete one to make room.
+  const newConversation = useCallback(async () => {
+    if (busyRef.current) return;
+    setDrawerOpen(false);
+    try {
+      const { session_id } = await api.createSession();
+      if (session_id !== sessionRef.current) adopt(session_id);
+      await refreshList();
+    } catch (e) {
+      if (e instanceof SessionLimit) {
+        push("notice", e.message);
+        setDrawerOpen(true);                                 // show the list so they can pick one to delete
+      } else {
+        await handleFailure(e, null);
+      }
+    }
+  }, [adopt, handleFailure, push, refreshList]);
+
+  const removeConversation = useCallback(async (sid: string) => {
+    try {
+      await api.deleteSession(sid);
+    } catch (e) {
+      if (e instanceof SessionBusy) {
+        push("notice", "That conversation is still being answered. Wait for it to finish, then delete it.");
+      } else if (!(e instanceof SessionNotFound)) {          // already gone is fine
+        await handleFailure(e, null);
+      }
+      await refreshList();
+      return;
+    }
+    if (sid !== sessionRef.current) {
+      await refreshList();
+      return;
+    }
+    // They deleted the one they were looking at: move to their latest remaining conversation, or start fresh.
+    try {
+      const remaining = (await api.listSessions()).sessions;
+      setConversations(remaining);
+      if (remaining.length > 0) await openSession(remaining[0].session_id);
+      else await startFresh();
     } catch (e) {
       await handleFailure(e, null);
     }
-  }, [adopt, handleFailure]);
+  }, [handleFailure, openSession, push, refreshList, startFresh]);
 
   if (bootError) {
     return (
@@ -246,45 +333,63 @@ export default function Chat({ userLabel }: { userLabel: string }) {
   }
 
   return (
-    <div className="mx-auto flex h-dvh max-w-3xl flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div>
-          <h1 className="text-lg font-semibold"> FairQuote</h1>
-          <p className="text-xs text-muted">Car insurance quotes you can understand · {userLabel}</p>
+    <div className="flex h-dvh">
+      <Sidebar
+        conversations={conversations}
+        limit={limit}
+        activeId={sessionId}
+        busy={busy}
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onSelect={switchTo}
+        onNew={newConversation}
+        onDelete={removeConversation}
+      />
+      <div className="mx-auto flex h-dvh min-w-0 max-w-3xl flex-1 flex-col">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Show conversations"
+              className="rounded-lg border border-border px-2 py-1 text-sm md:hidden">
+              ☰
+            </button>
+            <div>
+              <h1 className="text-lg font-semibold"> FairQuote</h1>
+              <p className="text-xs text-muted">Car insurance quotes you can understand · {userLabel}</p>
+            </div>
+          </div>
+          <nav className="flex items-center gap-3 text-sm">
+            <button type="button" onClick={() => { setPolicyOpen(true); setPolicyKey((k) => k + 1); }} className="text-accent underline">
+              Policy document
+            </button>
+            <form action="/auth/signout" method="post">
+              <button type="submit" className="text-muted underline">Sign out</button>
+            </form>
+          </nav>
+        </header>
+
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" role="log" aria-live="polite" aria-label="Conversation">
+          {!sessionId && <p className="text-sm text-muted">Starting your conversation…</p>}
+          {messages.map((m) => <MessageView key={m.id} message={m} />)}
+          {busy && <p className="text-sm text-muted" role="status">Thinking…</p>}
+          {offer && !busy && (
+            <button type="button" onClick={() => send(offer.text, offer.kind, true)}
+              className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium">
+              🔁 Resend my last message
+            </button>
+          )}
+          {pending && (
+            <ConfirmCard key={pending.version} data={pending} onConfirm={confirm} />
+          )}
+          {policyOpen && sessionId && (
+            <PolicyViewer key={`${sessionId}-${policyKey}`} sessionId={sessionId} onClose={() => setPolicyOpen(false)} />
+          )}
+          <div ref={endRef} />
         </div>
-        <nav className="flex items-center gap-3 text-sm">
-          <button type="button" onClick={() => { setPolicyOpen(true); setPolicyKey((k) => k + 1); }} className="text-accent underline">
-            Policy document
-          </button>
-          <button type="button" onClick={newConversation} className="text-accent underline">New conversation</button>
-          <form action="/auth/signout" method="post">
-            <button type="submit" className="text-muted underline">Sign out</button>
-          </form>
-        </nav>
-      </header>
 
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" role="log" aria-live="polite" aria-label="Conversation">
-        {!sessionId && <p className="text-sm text-muted">Starting your conversation…</p>}
-        {messages.map((m) => <MessageView key={m.id} message={m} />)}
-        {busy && <p className="text-sm text-muted" role="status">Thinking…</p>}
-        {offer && !busy && (
-          <button type="button" onClick={() => send(offer.text, offer.kind, true)}
-            className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium">
-            🔁 Resend my last message
-          </button>
-        )}
-        {pending && (
-          <ConfirmCard key={pending.version} data={pending} onConfirm={confirm} />
-        )}
-        {policyOpen && sessionId && (
-          <PolicyViewer key={`${sessionId}-${policyKey}`} sessionId={sessionId} onClose={() => setPolicyOpen(false)} />
-        )}
-        <div ref={endRef} />
+        <footer className="border-t border-border px-4 py-3">
+          <Composer busy={busy || !sessionId} onSend={(t) => send(t)} onUpload={upload} />
+        </footer>
       </div>
-
-      <footer className="border-t border-border px-4 py-3">
-        <Composer busy={busy || !sessionId} onSend={(t) => send(t)} onUpload={upload} />
-      </footer>
     </div>
   );
 }
