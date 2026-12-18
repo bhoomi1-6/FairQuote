@@ -16,6 +16,8 @@ eggs/
 .eggs/
 lib/
 lib64/
+# ...but the frontend's source folder is called lib too
+!/Frontend/src/lib/
 parts/
 sdist/
 var/
