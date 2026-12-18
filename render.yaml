@@ -20,6 +20,8 @@ services:
         value: supabase
       - key: MODEL_PROVIDER
         value: gemini
+      - key: GEMINI_MODEL_ID            # a concrete name: the "-latest" aliases do not exist on Gemini's stable API
+        value: gemini-3.1-flash-lite
       - key: TURN_TIMEOUT_SECONDS
         value: "50"
       - key: MAX_SESSIONS_PER_USER

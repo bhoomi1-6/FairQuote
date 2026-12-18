@@ -8,7 +8,7 @@ if MODEL_PROVIDER == "gemini":
 
     bedrock_model = GeminiModel(
         client_args={"api_key": os.getenv("GEMINI_API_KEY")},
-        model_id=os.getenv("GEMINI_MODEL_ID", "gemini-flash-lite-latest"),
+        model_id=os.getenv("GEMINI_MODEL_ID", "gemini-3.1-flash-lite"),
         params={"temperature": 0.1, "top_p": 0.8},
     )
 else:
