@@ -52,6 +52,9 @@ TIMEOUT_DETAIL = ("The AI service is busy and this is taking longer than expecte
 TURN_TIMEOUT_SECONDS = float(os.getenv("TURN_TIMEOUT_SECONDS", "50"))
 # How many conversations one user may keep. Reaching it blocks a new one until they delete one; nothing is deleted for them.
 MAX_SESSIONS_PER_USER = int(os.getenv("MAX_SESSIONS_PER_USER", "5"))
+# Demo limits (see docs/DEPLOYMENT.md). Each protects a free or paid quota behind the app. 0 / true = no limit.
+DAILY_MESSAGE_LIMIT = int(os.getenv("DAILY_MESSAGE_LIMIT", "0"))             # model calls per user per rolling 24 h
+UPLOADS_ENABLED = os.getenv("UPLOADS_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 MAX_DOCUMENT_CHARS = 20_000      # extracted text passed to the LLM
 MAX_CACHED_AGENTS = 256
@@ -190,6 +193,12 @@ async def _run_turn(session_id: str, user: Principal, prompt: str, *, before_inv
     lock = _locks.setdefault(session_id, asyncio.Lock())
     if lock.locked():
         raise HTTPException(status_code=409, detail="A request for this session is already in progress")
+    if DAILY_MESSAGE_LIMIT:
+        used = await asyncio.to_thread(store.messages_since, user.user_id, time.time() - 86400)
+        if used >= DAILY_MESSAGE_LIMIT:
+            raise HTTPException(status_code=429, detail=(
+                f"This demo allows {DAILY_MESSAGE_LIMIT} messages per day and you have used them. "
+                "Please try again tomorrow."))
 
     # The lock is released when this block ends, however it ends (done, failed, timed out, cancelled). The deadline
     # below guarantees it ends: a stuck model call can no longer keep the session blocked.
@@ -373,6 +382,8 @@ async def chat_with_upload(
 ):
     """Send a message with a document; text is extracted with LandingAI (PDF/PNG/JPEG only)."""
     await _authorize_session(session_id, user)
+    if not UPLOADS_ENABLED:
+        raise HTTPException(status_code=403, detail="Document upload is switched off in this demo. Type your details instead.")
 
     declared = http_request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + 64 * 1024:

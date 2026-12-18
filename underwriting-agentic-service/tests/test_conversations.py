@@ -280,3 +280,85 @@ def test_the_script_hides_message_text_unless_asked(monkeypatch, capsys):
     script.show_session(fake, "m", "u-1", "s-a", text=True)
     out = capsys.readouterr().out
     assert "'hello'" in out
+
+
+# ---- finding leftovers (scripts/show_agentcore_memory.py --prune)
+class FakeMemory:
+    """actors -> sessions -> event ids"""
+    def __init__(self, data):
+        self.data, self.deleted = data, []
+
+    def list_actors(self, **kw):
+        return {"actorSummaries": [{"actorId": a} for a in self.data]}
+
+    def list_sessions(self, **kw):
+        return {"sessionSummaries": [{"sessionId": s} for s in self.data[kw["actorId"]]]}
+
+    def list_events(self, **kw):
+        return {"events": [{"eventId": e} for e in self.data[kw["actorId"]][kw["sessionId"]]]}
+
+    def delete_event(self, **kw):
+        self.deleted.append((kw["sessionId"], kw["eventId"]))
+
+
+def test_find_orphans_skips_known_empty_and_legacy_sessions():
+    fake = FakeMemory({
+        "u-1": {"s-aaaa": ["e1", "e2"], "s-bbbb": ["e3"], "s-cccc": []},
+        "orchestrator_actor_1": {"orchestrator_session_1": ["e9"]},
+    })
+    assert agentcore.find_orphans(fake, "m", ["AAAA"]) == [("u-1", "s-bbbb", 1)]
+    legacy = agentcore.find_orphans(fake, "m", ["aaaa"], include_legacy=True)
+    assert ("orchestrator_actor_1", "orchestrator_session_1", 1) in legacy
+
+
+def test_delete_session_events_deletes_only_that_session():
+    fake = FakeMemory({"u-1": {"s-a": ["e1", "e2"]}})
+    assert agentcore.delete_session_events(fake, "m", "u-1", "s-a") == 2
+    assert fake.deleted == [("s-a", "e1"), ("s-a", "e2")]
+
+
+def test_all_ids_lists_every_session(tmp_path):
+    store = SessionStore(str(tmp_path / "s.db"))
+    store.create("11111111-2222-3333-4444-555555555555", "alice")
+    store.create("11111111-2222-3333-4444-666666666666", "bob")
+    assert sorted(store.all_ids()) == ["11111111-2222-3333-4444-555555555555", "11111111-2222-3333-4444-666666666666"]
+
+
+# ---- demo limits
+def test_daily_message_limit_stops_the_next_message_with_a_429(client, monkeypatch):
+    monkeypatch.setattr(main, "DAILY_MESSAGE_LIMIT", 2)
+    sid = used_session(client, "one")
+    say(client, sid, "two")
+    r = client.post("/chat", json={"session_id": sid, "message": "three"}, headers=_token("alice"))
+    assert r.status_code == 429 and "2 messages per day" in r.json()["detail"]
+    other = used_session(client, "bob's first", user="bob")          # the limit is per user
+    assert other
+
+
+def test_no_daily_limit_by_default(client):
+    sid = used_session(client, "one")
+    for i in range(6):
+        say(client, sid, f"m{i}")
+
+
+def test_uploads_can_be_switched_off(client, monkeypatch):
+    monkeypatch.setattr(main, "UPLOADS_ENABLED", False)
+    sid = create(client).json()["session_id"]
+    r = client.post("/chat/upload", data={"session_id": sid, "message": "here"},
+                    files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")}, headers=_token("alice"))
+    assert r.status_code == 403 and "switched off" in r.json()["detail"]
+
+
+def test_messages_since_counts_only_that_users_recent_messages(tmp_path):
+    from src.intake.store import IntakeStore
+    store = SessionStore(str(tmp_path / "s.db"))
+    intake = IntakeStore(str(tmp_path / "s.db"))
+    a, b = "11111111-2222-3333-4444-555555555555", "11111111-2222-3333-4444-666666666666"
+    store.create(a, "alice")
+    store.create(b, "bob")
+    intake.add_customer_message(a, "hi", True)
+    intake.add_customer_message(a, "again", True)
+    intake.add_customer_message(b, "bob", True)
+    assert store.messages_since("alice", 0) == 2
+    assert store.messages_since("alice", 9_999_999_999) == 0
+    assert store.messages_since("bob", 0) == 1

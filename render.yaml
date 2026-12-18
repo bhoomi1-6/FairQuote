@@ -1,0 +1,51 @@
+# Render Blueprint for the FairQuote backend (free plan). Secrets are NOT in this file: every `sync: false`
+# variable is typed into the Render dashboard when the Blueprint is first created. See docs/DEPLOYMENT.md.
+services:
+  - type: web
+    name: fairquote-api
+    runtime: python
+    plan: free
+    region: frankfurt                 # nearest Render region to the Supabase project (eu-west-1)
+    rootDir: underwriting-agentic-service
+    buildCommand: pip install -r requirements.txt
+    # Free plans have no pre-deploy step, so the database migrations run at start. They are idempotent.
+    startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.6
+      # APP_ENV is deliberately NOT set (anything but local/dev/test is production), and AUTH_DISABLED must never be set here.
+      - key: AUTH_MODE
+        value: supabase
+      - key: MODEL_PROVIDER
+        value: gemini
+      - key: TURN_TIMEOUT_SECONDS
+        value: "50"
+      - key: MAX_SESSIONS_PER_USER
+        value: "5"
+      - key: DAILY_MESSAGE_LIMIT        # demo cap, model calls per user per day
+        value: "40"
+      - key: UPLOADS_ENABLED            # false = no document uploads (saves LandingAI credits)
+        value: "false"
+      # --- secrets and project values: enter in the dashboard ---
+      - key: DATABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: MEM_ID
+        sync: false
+      - key: KNOWLEDGE_BASE_ID
+        sync: false
+      - key: LAMBDA_ARN
+        sync: false
+      - key: LANDING_AI_API_KEY
+        sync: false

@@ -51,3 +51,17 @@ To check a delete worked, run the script with `--session <sid>` before and after
 If the memory resource also has *long-term memory* strategies, AgentCore may keep extracted summaries ("memory records")
 separately from the events. Deleting a conversation does not remove those. They are listed with `list-memory-records`
 and removed with `delete-memory-record`.
+
+## Cleaning up leftovers
+
+Conversations deleted before the app purged AgentCore (and anything the database no longer has) can still sit in memory.
+
+```bash
+cd underwriting-agentic-service
+venv/bin/python scripts/show_agentcore_memory.py --prune          # dry run: lists orphaned sessions
+venv/bin/python scripts/show_agentcore_memory.py --prune --yes    # deletes their events
+```
+
+It compares AgentCore against the `sessions` table of the database in `DATABASE_URL` and prints which database it used, so check
+that it says Postgres before `--yes`. It refuses to run if that database has no sessions. Add `--legacy` to include the old
+`orchestrator_*` prototype entries. Empty session shells stay listed; AgentCore has no way to remove them.

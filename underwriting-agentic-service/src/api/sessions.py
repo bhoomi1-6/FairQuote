@@ -76,6 +76,18 @@ class SessionStore:
                 sessions.c.session_id == session_id, sessions.c.owner_id == owner_id))
         return result.rowcount > 0
 
+    def messages_since(self, owner_id: str, since: float) -> int:
+        """How many messages this user has sent since `since` (epoch seconds), across their conversations."""
+        with self.engine.begin() as conn:
+            return conn.execute(
+                sa.select(sa.func.count()).select_from(customer_messages.join(
+                    sessions, sessions.c.session_id == customer_messages.c.session_id))
+                .where(sessions.c.owner_id == owner_id, customer_messages.c.created_at >= since)).scalar() or 0
+
+    def all_ids(self) -> list:
+        with self.engine.begin() as conn:
+            return [row[0] for row in conn.execute(sa.select(sessions.c.session_id))]
+
     def count(self) -> int:
         with self.engine.begin() as conn:
             return conn.execute(sa.select(sa.func.count()).select_from(sessions)).scalar()
